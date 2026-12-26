@@ -381,6 +381,14 @@ The size limit is checked before any parsing, so an oversized upload costs almos
 
 **Limits:** files in unknown languages or with more than 5,000 diff lines aren't highlighted, and a line over 1,000 characters is shown plain. If Shiki throws, the error is logged and the diff is shown plain. Highlighting never blocks a diff from rendering.
 
+**Time limit per line: 2,000 ms.** Grammars are sets of regular expressions, and a pathological line (crafted, or just unlucky backtracking) could keep a regex running for a very long time on the server's single thread, stalling every other request. So each line gets a budget: the tokenizer (`tokenizeLine2`, which reads `Date.now()` between steps) stops when a line has used 2,000 ms.
+
+- **What users see when it's hit:** that line keeps the colors of the part already tokenized, and the rest of the line is plain text. The text itself is never lost or reordered, no error is logged, and the rest of the diff renders normally. Following lines continue from where the tokenizer stopped, as Shiki itself does.
+- **Why 2,000 ms, not Shiki's default 500 ms.** The first highlight in a process also compiles the grammar's regexes: about 0.4 s on an idle machine for a 40-line TypeScript hunk (warm: about 15 ms). Under heavy CPU load that first line could exceed 500 ms, and then a normal line came out half-colored (this was a flaky test, reproduced by slowing the tokenizer's clock and under full CPU load). 2,000 ms leaves several times that margin, while a truly stuck line still releases the server within two seconds. Together with the 1,000-character and 5,000-line limits, the worst case per file stays bounded.
+- **Tokenizing line by line** (instead of `codeToTokensBase`) is what makes the plain rest possible: Shiki's helper doesn't report an early stop and paints the unscanned rest in the last token's color.
+- **No warm-up:** on serverless hosting a warm-up would run at each instance's cold start, right before the first request anyway, and cost CPU on instances that never render a diff.
+- **Tests are clock-independent:** the highlighting tests stop `Date.now()`, so the budget never runs out whatever the machine's speed, and two tests advance the clock on purpose to check the plain rest of a line that runs out of time.
+
 **No HTML strings:** only Shiki's token API is used (no `codeToHtml`), and the viewer renders pieces as React elements, so there is no `dangerouslySetInnerHTML`.
 
 ### Diff viewer

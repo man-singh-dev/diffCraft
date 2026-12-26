@@ -2,6 +2,7 @@
 export const dynamic = 'force-dynamic';
 
 import Link from 'next/link';
+import { ApiWaking } from '@/components/api-waking';
 import { PageCard } from '@/components/page-card';
 import { primaryButton, secondaryButton } from '@/components/styles';
 import { getApiHealth } from '@/lib/api-health';
@@ -37,16 +38,7 @@ export default async function HomePage() {
             </dl>
           </div>
         ) : (
-          <div className="space-y-2 rounded-xl border border-red-800/50 bg-red-950/40 p-4">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-red-400" />
-              <span className="text-sm font-medium text-red-400">Unreachable</span>
-            </div>
-            <p className="text-xs text-slate-400">
-              <span className="text-slate-500">Reason: </span>
-              {health.reason}
-            </p>
-          </div>
+          <ApiWaking reason={health.reason} />
         )}
       </div>
 

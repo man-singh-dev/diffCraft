@@ -1,5 +1,5 @@
 import { parsePatch, type ColorToken, type DiffHunk } from '@diffcraft/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // server-only throws outside a React Server Components build.
 vi.mock('server-only', () => ({}));
@@ -8,6 +8,7 @@ const {
   HIGHLIGHT_LANGUAGES,
   HIGHLIGHT_MAX_FILE_LINES,
   HIGHLIGHT_MAX_LINE_CHARS,
+  HIGHLIGHT_TIME_LIMIT_MS,
   highlightHunks,
   languageForPath,
   lineTokens,
@@ -97,7 +98,27 @@ describe('languageForPath', () => {
   });
 });
 
+// The tokenizer reads Date.now() for its per-line time limit: a stopped clock makes results independent of machine speed.
+function stopClock() {
+  vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+}
+
+/** Every Date.now() call moves the clock on by `step` ms, as if each tokenizer step were that slow. */
+function slowClock(step: number) {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => (now += step));
+}
+
+const TOTAL_HUNK = [
+  ' export function total(items: number[]) {',
+  '-  return items.length;',
+  '+  const sum = items.reduce((a, b) => a + b, 0);',
+  ' }',
+];
+
 describe('highlightHunks', () => {
+  beforeEach(stopClock);
+
   it('colors keywords and maps old and new lines to their numbers', async () => {
     const hunks = hunksOf('@@ -10,3 +10,3 @@', [
       ' export function total(items: number[]) {',
@@ -176,6 +197,41 @@ describe('highlightHunks', () => {
 
   it('no hunks: no tokens', async () => {
     expect(await highlightHunks('logo.ts', [])).toEqual([]);
+  });
+
+  it('a line that runs out of time keeps the colors it got and shows the rest plain', async () => {
+    slowClock(HIGHLIGHT_TIME_LIMIT_MS / 4);
+    const error = vi.spyOn(console, 'error');
+    const hunks = hunksOf('@@ -10,3 +10,3 @@', TOTAL_HUNK);
+    const [tokens] = await highlightHunks('src/total.ts', hunks);
+
+    expectAllLinesCovered(hunks, [tokens!]);
+    const line = tokens!.new.get(11)!;
+    expect(line.some((t) => t.color !== null)).toBe(true);
+    expect(line.at(-1)!.color).toBeNull();
+    expect(line.at(-1)!.text.length).toBeGreaterThan(1);
+    expect(line.at(-1)!.text).toContain('0);');
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('a line that runs out of time before its first token is plain, without an error', async () => {
+    slowClock(HIGHLIGHT_TIME_LIMIT_MS + 1);
+    const error = vi.spyOn(console, 'error');
+    const hunks = hunksOf('@@ -10,3 +10,3 @@', TOTAL_HUNK);
+    const tokens = await highlightHunks('src/total.ts', hunks);
+
+    expectAllLinesCovered(hunks, tokens);
+    expect(allPlain(tokens)).toBe(true);
+    expect(tokens[0]!.new.get(11)).toEqual([
+      { text: '  const sum = items.reduce((a, b) => a + b, 0);', color: null },
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('leaves wide headroom: a line still fits if every tokenizer step took 20 ms', async () => {
+    slowClock(HIGHLIGHT_TIME_LIMIT_MS / 100);
+    const [tokens] = await highlightHunks('src/total.ts', hunksOf('@@ -10,3 +10,3 @@', TOTAL_HUNK));
+    expect(colors(tokens!.new.get(11)!).has(null)).toBe(false);
   });
 
   it('every allow-listed language loads and highlights with the JavaScript engine', async () => {

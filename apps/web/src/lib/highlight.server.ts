@@ -3,9 +3,12 @@ import 'server-only';
 import type { ColorToken, DiffHunk, DiffLine } from '@diffcraft/shared';
 import { createHighlighterCore, type HighlighterCore, type LanguageInput } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+import { EncodedTokenMetadata, INITIAL, type StateStack } from 'shiki/textmate';
 
 export const HIGHLIGHT_MAX_FILE_LINES = 5_000;
 export const HIGHLIGHT_MAX_LINE_CHARS = 1_000;
+/** Per line. Past it, the rest of the line is shown plain. */
+export const HIGHLIGHT_TIME_LIMIT_MS = 2_000;
 
 export const HIGHLIGHT_THEME = 'github-dark';
 
@@ -157,6 +160,36 @@ function plainHunks(hunks: DiffHunk[]): HunkTokens[] {
   }));
 }
 
+// Grammars are regexes: a pathological line could otherwise hold the server's event loop indefinitely.
+function tokenizeLines(
+  highlighter: HighlighterCore,
+  language: HighlightLanguage,
+  lines: string[],
+): ColorToken[][] {
+  const grammar = highlighter.getLanguage(language);
+  const { colorMap } = highlighter.setTheme(HIGHLIGHT_THEME);
+  let state: StateStack = INITIAL;
+  return lines.map((line) => {
+    if (line === '') return [];
+    const result = grammar.tokenizeLine2(line, state, HIGHLIGHT_TIME_LIMIT_MS);
+    state = result.ruleStack;
+    const count = result.tokens.length / 2;
+    const tokens: ColorToken[] = [];
+    for (let i = 0; i < count; i++) {
+      const start = result.tokens[2 * i]!;
+      const end = i + 1 < count ? result.tokens[2 * i + 2]! : line.length;
+      if (start === end) continue;
+      const unscanned = result.stoppedEarly && i === count - 1;
+      const foreground = EncodedTokenMetadata.getForeground(result.tokens[2 * i + 1]!);
+      tokens.push({
+        text: line.slice(start, end),
+        color: unscanned ? null : (colorMap[foreground] ?? null),
+      });
+    }
+    return tokens;
+  });
+}
+
 function highlightSide(
   highlighter: HighlighterCore,
   language: HighlightLanguage,
@@ -165,16 +198,17 @@ function highlightSide(
 ): Map<number, ColorToken[]> {
   const tooLong = (line: DiffLine) => line.content.length > HIGHLIGHT_MAX_LINE_CHARS;
   // A too-long line becomes an empty line, so the following lines keep their positions.
-  const code = lines.map((l) => (tooLong(l) ? '' : l.content)).join('\n');
-  const tokenLines = highlighter.codeToTokensBase(code, { lang: language, theme: HIGHLIGHT_THEME });
+  const tokenLines = tokenizeLines(
+    highlighter,
+    language,
+    lines.map((l) => (tooLong(l) ? '' : l.content)),
+  );
 
   const map = new Map<number, ColorToken[]>();
   lines.forEach((line, i) => {
     const n = number(line);
     if (n === null) return;
-    const tokens = (tokenLines[i] ?? [])
-      .filter((t) => t.content !== '')
-      .map((t): ColorToken => ({ text: t.content, color: t.color ?? null }));
+    const tokens = tokenLines[i] ?? [];
     const matches = tokens.map((t) => t.text).join('') === line.content;
     map.set(n, !tooLong(line) && matches ? tokens : plainTokens(line.content));
   });

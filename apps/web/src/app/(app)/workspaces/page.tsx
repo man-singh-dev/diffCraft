@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { ApiWaking } from '@/components/api-waking';
 import { FormError } from '@/components/form-field';
 import { PageCard } from '@/components/page-card';
 import { RoleBadge } from '@/components/role-badge';
@@ -19,7 +20,9 @@ export default async function WorkspacesPage() {
         <h2 id="your-workspaces" className="text-sm font-semibold text-slate-200">
           Your workspaces
         </h2>
-        {!result.ok ? (
+        {!result.ok && (result.status === 0 || result.status >= 502) ? (
+          <ApiWaking />
+        ) : !result.ok ? (
           <FormError>Couldn&apos;t load your workspaces. Please try again in a moment.</FormError>
         ) : result.data.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-700 p-6 text-center text-sm text-slate-400">
